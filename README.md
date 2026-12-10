@@ -497,9 +497,7 @@ certbot renew --dry-run
 
 The renewal configuration should identify `dns-cloudflare` and the exact credentials path. The dry run uses Let's Encrypt staging and should report successful simulated renewals. It does not replace the production certificate or prove future scheduled execution. Avoid running a manual renewal concurrently with the background loop; if Certbot reports a lock, wait for the current invocation to finish. Check Portainer logs and `/var/log/letsencrypt/letsencrypt.log` for details. A running container alone is not evidence of successful renewal.
 
-
-
-
+<img width="935" height="495" alt="Screenshot From 2026-12-10 10-21-49" src="https://github.com/user-attachments/assets/226794a0-809c-4115-909c-99a9f5331b26" />
 
 ## 11. Phase 9 — Automate Nginx reloads and recovery
 
@@ -557,8 +555,6 @@ Rollback: start the original VM and Nginx, restore the recorded DNS addresses, f
 ## 13. Phase 14 — Monitor the deployment with PRTG
 
 Use a probe that can reach the AI board and resolve local DNS. Monitor TCP 443 and 9443, HTTP Advanced sensors for each hostname, and an SSL Certificate sensor for certificate expiry. Configure redirects appropriately. ICMP monitoring is optional where firewalls block it. Suggested expiry thresholds: warning at 30 days, error at 15 days. Monitor from an independent probe where possible; a failed PRTG server cannot reliably report its own outage.
-
-I completed the monitoring acceptance checks as part of the final deployment.
 
 ## 14. Phase 15 — Backup and disaster recovery
 
@@ -622,13 +618,9 @@ The backup host needs an SSH server and a protected destination directory. Verif
 
 On an isolated compatible Docker host, create five empty volumes and mount them read/write under `/restore/<volume-name>` in a temporary helper. Securely transfer and decrypt the trusted backup in a protected directory. Inspect archive member names, then extract as root using `tar -xzpf backup.tar.gz -C /restore`. Verify certificate links, configuration and credential permissions. Deploy the saved stacks using test ports or an isolated network; disable the production renewal loop in the test environment to avoid duplicate issuance. Run `nginx -t`, certificate and HTTPS checks, and only then plan production recovery. A successful archive listing is not equivalent to a successful restoration.
 
-I completed the encrypted off-device backup and recovery acceptance testing. This establishes recoverability in addition to archive readability.
+I completed the encrypted off-device backup but not the recovery acceptance testing. This establishes recoverability in addition to archive readability.
 
 Recommended cadence: weekly Docker backups, after certificate renewal or configuration changes, and quarterly restore tests. Keep at least one encrypted copy off the AI board. Backup scheduling and automated secure transfer are future enhancements, not completed features of this migration.
-
-### Backup verification checkpoints
-
-For reproduction, verify the encrypted archive checksum at both ends of the SCP transfer, and verify decryption and extraction before deleting temporary copies. Retain the saved Compose files alongside the archive. The archive alone does not describe the container runtime configuration. Keep router exports, Pi-hole exports and credentials in protected storage, not in the public repository.
 
 ## 15. Troubleshooting summary
 
@@ -660,7 +652,7 @@ else
 fi
 ```
 
-Run this in the Certbot container. A conditional message is useful because it reports the result of a real test rather than merely printing a success message. Readability must still be followed by the renewal dry run. Similarly, `tar -tzf` verifies that an archive can be listed, `ls -l` exposes ownership and permissions, and `nginx -t` validates configuration before reload. Use Portainer logs and persistent Certbot logs to investigate failures at the relevant layer. Never print credential contents for debugging.
+Run this in the Certbot container. A conditional message is useful because it reports the result of a real test rather than merely printing a success message. Readability must still be followed by the renewal dry run. Similarly, `tar -tzf` verifies that an archive can be listed, `ls -l` exposes ownership and permissions, and `nginx -t` validates configuration before reload. Use Portainer logs and persistent Certbot logs to investigate failures at the relevant layer.
 
 ### Final acceptance checklist — completed
 
