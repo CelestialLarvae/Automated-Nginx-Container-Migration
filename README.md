@@ -3,7 +3,7 @@
 **Docker Compose | Nginx | Certbot | Cloudflare DNS-01 | Portainer | Linux | Network Engineering**
 
 ## 1. Project overview
-ff
+
 In a [previous project](https://github.com/CelestialLarvae/Secure-Homelab-Infrastructure) I setup an Nginx server to distribute FQDNs and TLS certificates to my home network, providing easy access to services like Pihole, removing the need for memorizing every IP address. In this project, I migrated the initial Nginx reverse proxy off an Ubuntu VMware virtual machine to the Docker-capable AI board of an ASUS ROG Rapture GT-BE19000AI router. The goal was to remove the reverse proxy's dependency on the VMware host while preserving HTTPS access to Pi-hole, Jellyfin and PRTG across a segmented home network.
 
 This was my first exposure to YAML and Docker Compose stack configuration. Rather than treating containers as disposable applications configured entirely through a GUI, I learned to describe their configuration declaratively. In addition, I learned to separate persistent data from container lifecycles, and automate certificate maintenance.
@@ -28,7 +28,7 @@ I completed the migration, DNS cutover, application acceptance tests, automated 
 The following procedures document how to reproduce the completed project. 
 
 ## 2. Architecture
-
+ 
 ```mermaid
 flowchart TD
     C[LAN clients] -. DNS query .-> D[Pi-hole DNS]
@@ -223,24 +223,40 @@ This distinction became especially clear with Certbot: its image is a command-li
 
 ### YAML syntax lessons
 
+To begin migration, I created a temporary stack that would function to SSH into my existing VM and transfer the relevant files with scp. To transfer configuration files, I needed to install additional utilities, establish SSH connections, extract tarballs, modify file permissions and verify directory structures. Using a temporary container instead of the production stack allowed me to perform these tasks without installing unnecessary software inside the production Nginx container.
+
+Another important consideration here is least privilege. Nginx cannot modify the contents of these volumes. This is intentional because Nginx only needs to read its configuration and certificates. The temporary migration container used read/write access. This allowed me to copy files, extract archives, change ownership and modify permissions without weakening the production Nginx configuration. It also prevented Nginx from needing access to sensitive Cloudflare API credentials
+
+Finally, this keeps the production environment clean, as the temp container was deleted when transfer and testing was completed. This demonstrates one of the fundamental benefits of containerization: containers are replaceable, while persistent data exists independently of the container lifecycle. 
+
 ```yaml
+
 services:
-  example:
+  migration:
     image: alpine:3
-    command: sleep infinity
+    container_name: nginx-migration
+    command: ["sleep", "infinity"]
     restart: "no"
     volumes:
-      - "nginx_config:/data:ro"
+      - nginx_config:/migration/config
+      - nginx_ssl:/migration/ssl
+      - certbot_secrets:/migration/secrets
 volumes:
   nginx_config:
+    external: true
+  nginx_ssl:
+    external: true
+  certbot_secrets:
     external: true
 ```
 
 | Element | Function |
 |---|---|
 | `services` | Defines containers to deploy |
+| 'migration' |	Assigns a logical service name |
 | `image` | Selects the container image and tag |
 | `command` | Supplies the runtime command |
+| command: sleep infinity |	Keeps the container running indefinitely |
 | `entrypoint` | Overrides the image's executable when needed |
 | `restart` | 'unless-stopped'automatically recover the container following an unexpected exit or system reboot, |
 | `ports` | Publishes host ports to container ports |
@@ -248,11 +264,15 @@ volumes:
 | top-level `volumes` | Declares the volumes referenced by services |
 | `external: true` | Reuses a pre-created volume rather than creating a stack-scoped one |
 
-YAML is indentation-sensitive. Use spaces, not tabs. Top-level keys start at column one, service names have two leading spaces, service properties four, and list entries six. I encountered the error `all collection items must start at the same column` in both the migration and Nginx stacks. Replacing the editor contents with consistently indented plain text and simplifying command syntax resolved the formatting workflow. Quoting mappings helps readability but does not repair indentation by itself. Where Docker Compose CLI is available, validate with `docker compose -f compose.yml config -q` before deployment.
+Alpine Linux is a lightweight Linux distribution designed around simplicity, security and resource efficiency. It is particularly popular in Docker environments because it has a small image size, minimal preinstalled software, low resource requirements and a package manager called apk. It was a good choice for the ASUS AI board because we did not need a full Ubuntu operating system just to transfer and manipulate files.
+
+YAML is indentation-sensitive. Use spaces, not tabs. Top-level keys start at column one, service names have two leading spaces, service properties four, and list entries six. I encountered the error `all collection items must start at the same column` in both the migration and Nginx stacks. Replacing the editor contents with consistently indented plain text and removing blank lines between values resolved the formatting workflow. 
+
+Where Docker Compose CLI is available, validate with `docker compose -f compose.yml config -q` before deployment.
 
 ### Create persistent volumes
 
-In Portainer, select **Volumes → Add volume**, use the local driver and create these exact names. Do not select NFS or CIFS unless intentionally using network storage.
+As mentioned, I built out persistent storage to outlast container removal. This consisted of 5 volumes. In Portainer, select **Volumes → Add volume**, use the local driver and create these exact names. Do not select NFS or CIFS unless intentionally using network storage.
 
 | Volume | Container destination | Purpose / access |
 |---|---|---|
@@ -262,11 +282,11 @@ In Portainer, select **Volumes → Add volume**, use the local driver and create
 | `certbot_logs` | `/var/log/letsencrypt` | Persistent renewal diagnostics, RW |
 | `certbot_secrets` | `/root/.secrets/certbot` | Cloudflare credentials, RO in Certbot |
 
-Portainer assigned host paths such as `/home/docker/volumes/nginx_config/_data`. This is normal. The container destination is assigned later in Compose, not in the volume creation form. A mapping `nginx_config:/etc/nginx/conf.d:ro` means volume name, destination path, read-only access. Docker manages the physical path. Named volumes survive container recreation. I verified persistence through container restarts and a router reboot; firmware upgrades remain a separate maintenance risk.
+Portainer's Volumes section will show assigned host paths such as `/home/docker/volumes/nginx_config/_data`. This is normal. The container destination for files used by Nginx is assigned later in Compose, not in the volume creation form. A mapping `nginx_config:/etc/nginx/conf.d:ro` means volume name, destination path, read-only access. Docker manages the physical path. Named volumes survive container recreation. I verified persistence through container restarts and a router reboot; firmware upgrades remain a separate maintenance risk.
 
 ## 7. Phase 4 — Back up the original files and validate permissions
 
-On the original VM (use your actual credentials path):
+On the original VM it is time to place compressed tarball (the equivalent of a zip file on windows) backups of the relevant config files into a migration folder. We will use this directory to pull those files over SSH from the migration container. (use your actual credentials path): 
 
 ```bash
 sudo tar -czf ~/nginx-migration/nginx-config.tar.gz -C /etc nginx
@@ -281,6 +301,12 @@ tar -tzf ~/nginx-migration/letsencrypt.tar.gz | head -20
 tar -tzf ~/nginx-migration/cloudflare-credentials.tar.gz
 test -r ~/nginx-migration/homelab.conf && echo "Read access OK"
 ```
+| File	| Purpose	| Destination |
+|---|---|---|
+| homelab.conf |	Reverse proxy configuration	| nginx_config volume |
+| nginx-config.tar.gz	| Complete backup of the original Nginx configuration	| Backup storage |
+| letsencrypt.tar.gz |	Certificates, private keys, renewal configurations and account information |	nginx_ssl volume |
+| cloudflare-credentials.tar.gz |	Cloudflare API authentication credentials |	certbot_secrets volume |
 
 `tar -c` creates, `-z` compresses, `-f` names the archive, `-C` changes the source directory, and `-t` lists archive members without extracting them. Preserve the complete Let's Encrypt tree because `live` contains symbolic links to `archive`. The credential archive should contain `cloudflare.ini` at its root; the certificate archive should begin with `letsencrypt/`. Do not dereference symlinks unnecessarily.
 
@@ -288,31 +314,30 @@ test -r ~/nginx-migration/homelab.conf && echo "Read access OK"
 
 The `test` command returns a status code. `&&` runs the next command only on success. `echo` produces a human-readable checkpoint, not an independent validation. `test -r` checks readability; `test -s` checks nonempty files; neither proves certificate validity. Check `echo $?` immediately after a command to inspect its exit status (zero normally means success). Avoid printing credential contents with `cat`.
 
+## Configuration, Certificate, and Credential Migration
+
+A critical component of this project was identifying and migrating the configuration and persistent application data required to reproduce the original Nginx and Certbot environment.
+
+Rather than copying the entire native Ubuntu Nginx installation into a Docker container, I identified the application-specific configuration files and separated them from operating-system-dependent configuration. The official Nginx Docker image provided its own base configuration, while my custom reverse proxy configuration was migrated into a dedicated persistent Docker volume.
+
+I transferred the complete Let's Encrypt directory to preserve the existing certificate chain, private keys, symbolic links, certificate archives, ACME account information, and renewal configurations. Understanding the relationship between the `live` and `archive` directories was particularly important because copying only the active certificate directory could result in broken symbolic links and Nginx startup failures.
+
+Cloudflare authentication credentials were transferred separately and stored in a restricted persistent volume. This allowed Certbot to perform automated DNS-01 domain validation without exposing sensitive API credentials to the Nginx container.
+
+Throughout the migration, I validated file ownership, permissions, archive contents, symbolic links, and file accessibility before proceeding to production deployment. Commands such as `ls -la`, `chmod`, `chown`, `tar -tzf`, `test -r`, `test -s`, and conditional `echo` statements provided incremental confirmation that each stage of the migration was successful.
+
+One troubleshooting challenge involved an incorrect Certbot credentials mount path. Although the Docker Compose YAML was syntactically valid, a missing forward slash caused Certbot to search for its credentials in a nonexistent directory. Inspecting the container filesystem and volume mappings allowed me to identify and correct the problem before successfully validating certificate renewal.
+
+The resulting architecture separates application configuration, certificate storage, authentication credentials, working data, and operational logs into dedicated persistent volumes. This design supports least-privilege access, reproducible deployment, automated certificate management, container replacement, and disaster recovery.
+
+By preserving the complete certificate management environment rather than merely transferring individual certificates, I successfully implemented an automated HTTPS reverse proxy infrastructure that operates independently of the original VMware host.
+
 ## 8. Phase 5–6 — Securely transfer data to Docker volumes
 
 A temporary helper stack avoids requiring direct SSH access to the AI board or exposing an unauthenticated file server. It has no published ports and only the volume access needed for migration.
 
-```yaml
-services:
-  migration:
-    image: alpine:3
-    container_name: nginx-migration
-    command: sleep infinity
-    restart: "no"
-    volumes:
-      - "nginx_config:/migration/config"
-      - "nginx_ssl:/migration/ssl"
-      - "certbot_secrets:/migration/secrets"
-volumes:
-  nginx_config:
-    external: true
-  nginx_ssl:
-    external: true
-  certbot_secrets:
-    external: true
-```
-
-Deploy via **Stacks → Add stack**. On the VM, verify `systemctl status ssh`, `hostname -I`, `whoami`, and obtain the host fingerprint with `sudo ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub`. In the helper console (`/bin/sh`, root):
+The process at this point was to enable ssh on the temp stack, create a migration directory and pull the files using scp. Deploy via **Stacks → Add stack**. 
+On the VM, verify `systemctl status ssh`, `hostname -I`, `whoami`, and if needed obtain the host fingerprint with `sudo ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub`. In the helper console (`/bin/sh`, root):
 
 ```sh
 apk add --no-cache openssh-client tar
@@ -326,11 +351,11 @@ scp USER@VM_IP:nginx-migration/cloudflare-credentials.tar.gz /tmp/transfer/
 ls -lh /tmp/transfer/
 ```
 
-Replace `USER` and `VM_IP`. Verify the host fingerprint before accepting it. Use the VM's authorized SSH authentication method. Compare `sha256sum` of each file on the VM and helper if desired; matching hashes verify transfer integrity.
+Replace `USER` and `VM_IP`. Verify the host fingerprint before accepting it. Use the VM's authorized SSH authentication method. 
 
 ### Troubleshooting: SCP permission denied
 
-The SSH connection and password authentication succeeded, but SCP reported `remote open "nginx-migration/homelabe.conf": permission denied`. This narrowed the failure to remote file access rather than networking. Inspect the exact filename (note the extra `e`), owner and directory traversal permissions:
+The SSH connection and password authentication succeeded, but SCP reported `remote open "nginx-migration/homelab.conf": permission denied`. This narrowed the failure to remote file access rather than networking. 
 
 ```bash
 whoami
@@ -340,7 +365,7 @@ sudo ls -la ~/nginx-migration/
 namei -l ~/nginx-migration/homelab.conf
 ```
 
-Correct the staged ownership and permissions as in Phase 4; rename the file only if it actually has the incorrect name. Test readability as the SCP user, not with sudo. Retry SCP. The original active configuration is unaffected.
+Correct the staged ownership and permissions as in Phase 4. In my case, I'd changed the permissions for the directory only, and forgotten to change permissions for the files/subdirectories inside.  rename the file only if it actually has the incorrect name. Test readability as the SCP user, not with sudo. Retry SCP. The original active configuration is unaffected.
 
 ### Populate the volumes
 
@@ -448,7 +473,7 @@ volumes:
     external: true
 ```
 
-Cloudflare DNS-01 authentication creates a temporary DNS TXT record to prove domain control. It supports wildcard certificates without inbound HTTP challenges. Use a narrowly scoped Cloudflare token with DNS edit and necessary zone read access for the relevant zone. Never embed it in Compose YAML or commit it to GitHub.
+Cloudflare DNS-01 authentication creates a temporary DNS TXT record to prove domain control. It supports wildcard certificates without inbound HTTP challenges. Use a narrowly scoped Cloudflare token with DNS edit and necessary zone read access for the relevant zone. 
 
 ### Troubleshooting: missing credentials
 
@@ -470,7 +495,11 @@ certbot certificates
 certbot renew --dry-run
 ```
 
-The renewal configuration should identify `dns-cloudflare` and the exact credentials path. The dry run uses Let's Encrypt staging and should report successful simulated renewals. It does not replace the production certificate or prove future scheduled execution. Avoid running a manual renewal concurrently with the background loop; if Certbot reports a lock, wait for the current invocation to finish. Check Portainer logs and `/var/log/letsencrypt/letsencrypt.log` for details, redacting sensitive information before sharing. A running container alone is not evidence of successful renewal.
+The renewal configuration should identify `dns-cloudflare` and the exact credentials path. The dry run uses Let's Encrypt staging and should report successful simulated renewals. It does not replace the production certificate or prove future scheduled execution. Avoid running a manual renewal concurrently with the background loop; if Certbot reports a lock, wait for the current invocation to finish. Check Portainer logs and `/var/log/letsencrypt/letsencrypt.log` for details. A running container alone is not evidence of successful renewal.
+
+
+
+
 
 ## 11. Phase 9 — Automate Nginx reloads and recovery
 
@@ -664,3 +693,4 @@ The most significant learning outcome was moving from manually configured applic
 - [Portainer documentation](https://docs.portainer.io/)
 
 These are reference links for readers; this guide is based on the recorded lab migration, completed acceptance testing and reproducible procedures, not a fresh verification of current vendor interfaces.
+
