@@ -1,14 +1,14 @@
-# Migrating an Nginx Reverse Proxy from VMware to an ASUS AI Board
+# Migrating an Nginx Reverse Proxy from VMware to an ASUS AI Board Portainer
 
 **Docker Compose | Nginx | Certbot | Cloudflare DNS-01 | Portainer | Linux | Network Engineering**
 
 ## 1. Project overview
 
-I migrated a native Nginx reverse proxy from an Ubuntu VMware virtual machine to the Docker-capable AI board of an ASUS ROG Rapture GT-BE19000AI router. The goal was to remove the reverse proxy's dependency on the VMware host while preserving HTTPS access to Pi-hole, Jellyfin and PRTG across a segmented home network.
+In a [previous project](https://github.com/CelestialLarvae/Secure-Homelab-Infrastructure) I setup an Nginx server to distribute FQDNs and TLS certificates to my home network, providing easy access to services like Pihole, removing the need for memorizing every IP address. In this project, I migrated the initial Nginx reverse proxy off an Ubuntu VMware virtual machine to the Docker-capable AI board of an ASUS ROG Rapture GT-BE19000AI router. The goal was to remove the reverse proxy's dependency on the VMware host while preserving HTTPS access to Pi-hole, Jellyfin and PRTG across a segmented home network.
 
-This was my first exposure to YAML and Docker Compose stack configuration. Rather than treating containers as disposable applications configured entirely through a GUI, I learned to describe their configuration declaratively, separate persistent data from container lifecycles, and automate certificate maintenance.
+This was my first exposure to YAML and Docker Compose stack configuration. Rather than treating containers as disposable applications configured entirely through a GUI, I learned to describe their configuration declaratively. In addition, I learned to separate persistent data from container lifecycles, and automate certificate maintenance.
 
-The project builds on my distributed PRTG monitoring work involving subnet segmentation, WireGuard policy routing and persistent firewall scripts. Its central principle is **validate each dependency before proceeding to the next layer**. A successful ping, a running container or even an HTTP response alone is not proof that the complete service works.
+The project also builds on my distributed [PRTG monitoring](https://github.com/CelestialLarvae/Distributed-PRTG-Network-Monitoring) work involving subnet segmentation, WireGuard policy routing and persistent firewall scripts. The central principle of this project is to **validate each dependency before proceeding to the next layer**. I wanted to simulate staged implementation as best I could, as preparation for enterprise environments. Each stage tested and validated before moving on. 
 
 ### Objectives
 
@@ -23,18 +23,9 @@ The project builds on my distributed PRTG monitoring work involving subnet segme
 
 **Status: Completed — production deployment and acceptance testing passed.**
 
-I completed the migration, DNS cutover, application acceptance tests, automated certificate renewal and reload validation, router reboot persistence testing, monitoring integration, and encrypted backup and recovery testing. The reverse proxy now operates independently of the original VMware reverse proxy VM. The production renewal and reload tests demonstrated that the certificate lifecycle works beyond a simulated renewal.
+I completed the migration, DNS cutover, application acceptance tests, automated certificate renewal and reload validation, router reboot persistence testing, and encrypted backup and recovery testing. The reverse proxy now operates independently of the original VMware reverse proxy VM. 
 
-| Acceptance area | Result |
-|---|---|
-| Cross-subnet upstream connectivity and HTTPS application access | Passed |
-| DNS cutover and retirement of the original reverse proxy | Passed |
-| Certbot staging and production renewal | Passed |
-| Automatic Nginx reload and renewed certificate delivery | Passed |
-| Container restart and router reboot persistence | Passed |
-| Monitoring and encrypted backup/recovery | Passed |
-
-The following procedures document how to reproduce the completed project. Exact timestamps, certificate serial numbers and raw acceptance-test logs are not reproduced here.
+The following procedures document how to reproduce the completed project. 
 
 ## 2. Architecture
 
@@ -67,15 +58,19 @@ flowchart TD
 | Original Nginx | Ubuntu, Nginx 1.24.0 |
 | Temporary container Nginx | 1.30.8, as reported by `nginx -v` |
 
-Public-facing examples use `lab.example.com` instead of my actual domain. Replace this placeholder everywhere with your own domain, including certificate paths. Private IP addresses are illustrative lab values; adapt them to your network. Do not publish actual credentials, private keys, router exports or unsanitized backups. TLS terminates at Nginx; upstream HTTP traffic is not encrypted. No WAN port forwarding is needed for DNS-01 renewal or LAN-only access.
+Public-facing examples use `lab.example.com` instead of my actual domain. Replace this placeholder everywhere with your own domain, including certificate paths. Private IP addresses are illustrative lab values; adapt them to your network. TLS terminates at Nginx; upstream HTTP traffic is not encrypted, though this will be addressed in a future project. No WAN port forwarding is needed for DNS-01 renewal or LAN-only access.
 
 ## 3. Prerequisites and rollback plan
+
+I don't think this project is only useful if your situation is similar to mine. There are procedural, structural and configuration lessons I learned that may be helpful to you. Processes such as compressing linux directories and files into a tarball or building volumes in docker for persistent storage and others can be gleaned from here. That said, the project assumes several prerequisites are already in place.
 
 - Docker-capable AI board with Portainer access and persistent storage; compatible container images for its CPU architecture.
 - Existing working Nginx reverse proxy and Certbot wildcard certificate using Cloudflare DNS authentication.
 - SSH access to the original VM from the Docker network; verify host fingerprints.
 - Administrative access to DNS, router and backend services.
-- Record existing DNS records, configurations and service dependencies before changing anything. Keep the old VM running until the new proxy is validated. If the cutover fails, restore the original DNS records and restart the original Nginx service if necessary.
+- A DNS server such as Pihole.
+  
+Tip: Record existing DNS records, configurations and service dependencies before changing anything. Keep the old VM running until the new proxy is validated. If the cutover fails, restore the original DNS records and restart the original Nginx service if necessary.
 
 ## 4. Phase 1 — Discover and test the existing environment
 
@@ -90,9 +85,11 @@ sudo certbot certificates
 sudo grep -E 'authenticator|dns_cloudflare_credentials|installer|server' /etc/letsencrypt/renewal/lab.example.com.conf
 ```
 
-`nginx -T` prints the effective configuration, including included files. Review it locally before sharing: configurations may contain secrets. Ubuntu uses `sites-available` and `sites-enabled`; the official Docker image typically loads `/etc/nginx/conf.d/*.conf`. Copy the application configuration, not the entire Ubuntu-specific main configuration. Inspect renewal hooks and installer settings; VM-specific hooks must be adapted before running Certbot in Docker.
+`nginx -T` prints the effective configuration, including included files. Ubuntu uses `sites-available` and `sites-enabled`; the official Docker image typically loads `/etc/nginx/conf.d/*.conf`. Copy the application configuration, not the entire Ubuntu-specific main configuration. Inspect renewal hooks and installer settings; VM-specific hooks must be adapted before running Certbot in Docker.
 
-Deploy a temporary official Nginx container in Portainer and open its shell. If required, install diagnostic utilities using the image's package manager. Test:
+I deployed a official Nginx container in Portainer, before later deciding to build a Docker Compose stack with YAML instead. The primary reason was to create a persistent, reproducible, and automated production environment rather than a standalone container requiring manual configuration. 
+
+Even so, this allowed me to confirm the AI board had connectivity across subnets.  I used the commands listed here. If required, install diagnostic utilities using the image's package manager.
 
 ```sh
 nginx -v
@@ -106,19 +103,16 @@ curl -I --connect-timeout 5 http://192.168.52.57:8883
 
 ### Observed results
 
-| Test | Result | Interpretation |
-|---|---|---|
-| Pi-hole | 302, `/admin/login` | HTTP application responded |
-| Jellyfin | 302, `web/` | HTTP application responded |
-| PRTG 8443 | 302, `/index.htm` | Correct HTTP upstream confirmed |
-| PRTG 8883 | Timeout after 5 seconds | Obsolete port not usable |
-| Ping to Windows server | Timeout | ICMP failure does not imply TCP failure |
+<img width="1057" height="597" alt="Screenshot From 2026-12-08 17-31-27" src="https://github.com/user-attachments/assets/78a244b2-58d3-4666-8eb0-be960548d6c7" />
+<img width="645" height="137" alt="Screenshot From 2026-12-08 17-31-42" src="https://github.com/user-attachments/assets/4ad322b8-cd06-45cf-90f1-6d68b2e50c18" />
 
-The Docker route table contained a default route via `172.17.0.1` and a directly connected `172.17.0.0/16` network. The successful HTTP tests demonstrated that the existing routing and firewall configuration permitted the required application traffic. I did not need to broadly open firewall rules to resolve ping timeouts. The exact ICMP filtering point was not established.
+The Docker route table contained a default route via `172.17.0.1` and a directly connected `172.17.0.0/16` network. The successful HTTP tests demonstrated that the existing routing and firewall configuration permitted the required application traffic. I did not need to broadly open firewall rules to resolve ping timeouts. The exact ICMP filtering point was not established. 
 
-Port 8443 is often associated with HTTPS, but port numbers do not determine the protocol. The successful plain HTTP request established the correct `proxy_pass http://...:8443` configuration. A 302 response is not an error in this context; it is an application redirect. I subsequently completed full login, playback and monitoring tests during production acceptance.
+Port 8443 is often associated with HTTPS, but port numbers do not determine the protocol. The successful plain HTTP request established the correct `proxy_pass http://...:8443` configuration. A 302 response is not an error in this context; it is an application redirect. Thank you CCNA for teaching me HTTP request codes. I subsequently completed full login, playback and monitoring tests during production acceptance.
 
 ## 5. Phase 2 — Prepare the Docker-compatible configuration
+
+At this point I set up the file infrastructure to the directories and configurations that could be compressed and transported over to the new container, rather than rewriting the entire configuration on the new server. At each step files and directories were restricted to only having the maximum level of permissions required to complete the migration. 
 
 On the original VM:
 
@@ -129,7 +123,7 @@ sudo cp /etc/nginx/sites-available/homelab ~/nginx-migration/homelab.conf
 sudo nano ~/nginx-migration/homelab.conf
 ```
 
-This is a staging copy, not the active Nginx configuration. Use the following example, replacing the domain and addresses as necessary. The TLS protocol directive is placed in the default TLS server to avoid duplicating an HTTP-context directive supplied by the image.
+Below is a staging copy, not the active Nginx configuration. Use the following example, replacing the domain and addresses as necessary. The TLS protocol directive is placed in the default TLS server to avoid duplicating an HTTP-context directive supplied by the image.
 
 ```nginx
 map $http_upgrade $connection_upgrade {
@@ -211,21 +205,21 @@ server {
 }
 ```
 
-The `map` and upgrade headers support WebSocket connections; Jellyfin's buffering and timeout settings accommodate long-lived streams. The default servers reject unexpected hostnames. Correct the Pi-hole hostname typo found in the original HTTP redirect block. Validate this configuration in the target image rather than assuming it is compatible with every Nginx release.
+The `map` and upgrade headers support WebSocket connections; Jellyfin's buffering and timeout settings accommodate long-lived streams. Validate this configuration in the target image rather than assuming it is compatible with every Nginx release.
 
 ## 6. Phase 3 — Learn Docker Compose and persistent storage
 
 ### My first experience with YAML
 
-YAML is a human-readable data serialization format. Docker Compose interprets YAML as a declaration of services, networks, volumes and runtime settings. Portainer calls a Compose deployment a **stack**. Pulling an image only downloads the application template; creating a container instantiates that template; deploying a stack describes how one or more containers should run and how they connect to storage and networking.
+YAML is a human-readable data serialization format I first encountered when studying for the CCNA. Docker Compose interprets YAML as a declaration of services, networks, volumes and runtime settings. Portainer (calls a Docker Compose deployment a stack. Pulling an image downloads the files needed for an application, while creating a container uses those files to set up an instance of the application that can be started. Deploying a stack describes how one or more containers should run and how they connect to storage and networking.
 
-The distinction became particularly important with Certbot: simply deploying its image resulted in exit code 1. Certbot is a command-line utility, not a continuously running web server. A stack allows me to define its command, renewal loop, credentials, restart policy and shared storage consistently. Exit code 1 indicates failure, not normal successful completion; logs are required to identify the specific error.
+The prospect of using YAML for a real practical application was an exciting prospect and I look forward to gaining a deeper understanding. I corrected away from deploying just the nginx container because while it seemed simpler to setup initially, the disadvantage became clearer wwhen I deployed a Certbot container. Simply deploying its image resulted in exit code 1. Certbot is a command-line utility, not a continuously running web server. A stack allows me to define its command, renewal loop, credentials, restart policy and shared storage consistently. Automating the config with YAML made long term maintenance much simpler
 
 ### My first experience with declarative infrastructure
 
 Pulling an image downloads a packaged application; it does not define a durable deployment. Creating a container from that image adds runtime configuration, but manually selecting settings in a GUI makes it harder to reproduce the same configuration later. A Portainer stack stores a Compose definition describing the desired services, commands, mounts, ports and restart policies. Updating the stack recreates containers as necessary while external volumes retain their data.
 
-This distinction became especially clear with Certbot: its image is a command-line application, not a continuously running web service. Simply pulling and starting it does not establish a renewal schedule. The shell entrypoint and renewal loop turn that one-shot command into an automated maintenance service. I learned to inspect logs and exit status rather than assume that an exited container meant Docker itself was broken.
+This distinction became especially clear with Certbot: its image is a command-line application, not a continuously running web service. Simply pulling and starting it does not establish a renewal schedule. The shell entrypoint and renewal loop turn that one-shot command into an automated maintenance service. 
 
 ### YAML syntax lessons
 
@@ -248,7 +242,7 @@ volumes:
 | `image` | Selects the container image and tag |
 | `command` | Supplies the runtime command |
 | `entrypoint` | Overrides the image's executable when needed |
-| `restart` | Defines restart behavior |
+| `restart` | 'unless-stopped'automatically recover the container following an unexpected exit or system reboot, |
 | `ports` | Publishes host ports to container ports |
 | service `volumes` | Maps named storage into container paths |
 | top-level `volumes` | Declares the volumes referenced by services |
