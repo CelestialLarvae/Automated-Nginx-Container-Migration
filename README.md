@@ -3,7 +3,7 @@
 **Docker Compose | Nginx | Certbot | Cloudflare DNS-01 | Portainer | Linux | Network Engineering**
 
 ## 1. Project overview
-
+ff
 In a [previous project](https://github.com/CelestialLarvae/Secure-Homelab-Infrastructure) I setup an Nginx server to distribute FQDNs and TLS certificates to my home network, providing easy access to services like Pihole, removing the need for memorizing every IP address. In this project, I migrated the initial Nginx reverse proxy off an Ubuntu VMware virtual machine to the Docker-capable AI board of an ASUS ROG Rapture GT-BE19000AI router. The goal was to remove the reverse proxy's dependency on the VMware host while preserving HTTPS access to Pi-hole, Jellyfin and PRTG across a segmented home network.
 
 This was my first exposure to YAML and Docker Compose stack configuration. Rather than treating containers as disposable applications configured entirely through a GUI, I learned to describe their configuration declaratively. In addition, I learned to separate persistent data from container lifecycles, and automate certificate maintenance.
