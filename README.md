@@ -112,7 +112,7 @@ Port 8443 is often associated with HTTPS, but port numbers do not determine the 
 
 ## 5. Phase 2 — Prepare the Docker-compatible configuration
 
-At this point I set up the file infrastructure to the directories and configurations that could be compressed and transported over to the new container, rather than rewriting the entire configuration on the new server. At each step files and directories were restricted to only having the maximum level of permissions required to complete the migration. 
+At this point I set up the file infrastructure for the directories and configurations that could be compressed and transported over to the new container. This was to avoid rewriting the entire configuration on the new server. At each step files and directories were restricted to only having the minimum level of permissions required to complete the migration. 
 
 On the original VM:
 
